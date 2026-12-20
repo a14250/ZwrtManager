@@ -71,7 +71,11 @@ private static final String FUNNEL_BASE  = "";     // 你的 Funnel 地址 https
 private static final String DEFAULT_IPV6  = "";    // 你光猫的公网 IPv6（会经 /zwrt-v6.txt 自动刷新）
 ```
 
-设备端（防火墙放行 IPv6 80、发布 `/www/zwrt-v6.txt`、开启 Funnel）的配置步骤见 [docs/ROUTER_SETUP.md](docs/ROUTER_SETUP.md)。
+设备端（装插件、Tailscale Funnel、防火墙放行 IPv6 80、发布 `/www/zwrt-v6.txt`）的完整步骤见
+[docs/ROUTER_SETUP.md](docs/ROUTER_SETUP.md)，其中包含：
+- ZWRT 25.12 的 `apk` 装插件方法（在线 / 离线 / 源切换 / 装完启用服务）
+- Tailscale 安装、登录、`tailscale funnel --bg --yes 80` 授权与验证、常见报错
+- 公网 IPv6 直连放行与地址自动刷新脚本
 
 ## 目录
 
@@ -83,7 +87,7 @@ app/src/main/java/com/hut/zwrt/
   LocalWebCache.java   # WebView 静态资源本地拦截（/luci-static/...）
 app/src/main/assets/www/    # 可选：从设备导出的 LuCI 前端（不入库）
 tools/pull-www.ps1          # 从路由器导出 /www 到 assets/www
-docs/ROUTER_SETUP.md        # 路由器端配置（IPv6 直连、Funnel、Tailscale 自动化）
+docs/ROUTER_SETUP.md        # 路由器端：apk/opkg 装插件、Tailscale 登录、Funnel 配置、IPv6 直连
 ```
 
 ## 安全与免责
