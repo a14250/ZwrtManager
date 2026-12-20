@@ -1,0 +1,17 @@
+# Gradle / Android Studio
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 本机把光猫 /www 静态前端 dump 进来后不入库（属 LuCI / Argon 主题等第三方资源，见 CREDITS.md）
+app/src/main/assets/www/
+
+# 构建产物
+*.apk
+*.ap_
+*.dex
