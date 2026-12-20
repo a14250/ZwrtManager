@@ -23,6 +23,8 @@ public class RouterStore {
         public String remoteHost = "";
         /** 公网 IPv6 直连地址（可选，纯地址不带方括号）：走运营商 IPv6 点对点直连光猫，免 Funnel / 免 VPN。 */
         public String ipv6 = "";
+        /** Tailscale Funnel 公网 HTTPS 入口（如 https://xxx.ts.net，可留空）：由 App 自动从路由器 /zwrt-node.txt 导入或手动填写。 */
+        public String funnelBase = "";
         public String user = "";
         public String pass = "";
         public long lastOk;
@@ -52,6 +54,7 @@ public class RouterStore {
                 r.host = o.optString("host", "");
                 r.remoteHost = o.optString("remoteHost", "");
                 r.ipv6 = o.optString("ipv6", "");
+                r.funnelBase = o.optString("funnelBase", "");
                 r.user = o.optString("user", "");
                 r.pass = o.optString("pass", "");
                 r.lastOk = o.optLong("lastOk", 0);
@@ -72,6 +75,7 @@ public class RouterStore {
                 o.put("host", r.host);
                 o.put("remoteHost", r.remoteHost);
                 o.put("ipv6", r.ipv6);
+                o.put("funnelBase", r.funnelBase);
                 o.put("user", r.user);
                 o.put("pass", r.pass);
                 o.put("lastOk", r.lastOk);
@@ -119,6 +123,20 @@ public class RouterStore {
         for (Router r : list) {
             if (r.id == id && !ipv6.equals(r.ipv6)) {
                 r.ipv6 = ipv6;
+                changed = true;
+            }
+        }
+        if (changed) saveAll(list);
+    }
+
+    /** 记录自动导入的最新 Funnel 入口地址。 */
+    public void setFunnelBase(long id, String funnelBase) {
+        if (funnelBase == null || funnelBase.isEmpty()) return;
+        List<Router> list = loadAll();
+        boolean changed = false;
+        for (Router r : list) {
+            if (r.id == id && !funnelBase.equals(r.funnelBase)) {
+                r.funnelBase = funnelBase;
                 changed = true;
             }
         }

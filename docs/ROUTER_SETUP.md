@@ -212,25 +212,48 @@ uci commit firewall && /etc/init.d/firewall reload
 > HTTPS 说明：uhttpd 自带 TLS 在部分固件上与客户端握手不稳定（实测约 3/8 成功），因此推荐直接 HTTP 80；
 > 若坚持 HTTPS，可另用 `nginx` 或 `tailscale serve` 终止 TLS。
 
-### 公网 IPv6 变动自愈：`/www/zwrt-v6.txt`
+### 接入信息自动发布与 App 自动导入：`/www/zwrt-node.txt`
 
-家用宽带重拨后 IPv6 前缀会变。部署下面脚本 + 每分钟 cron，把当前 WAN 口全局 IPv6 写进 Web 根目录：
+App 不需要把 Funnel 域名 / IPv6 地址写死在代码里：路由器每分钟把当前**接入信息**写进 Web 根目录的 `/www/zwrt-node.txt`：
+
+```
+funnel=https://<主机名>.<tailnet>.ts.net
+ipv6=<WAN 口全局 IPv6 1>
+ipv6=<WAN 口全局 IPv6 2>
+```
+
+App 在以下时机会读取它并写回本机档案（之后打开 App 直接走对应通道）：
+- 通过**任意通道**（局域网 / Tailscale / IPv6 / Funnel）登录成功后，后台静默拉取一次；
+- 首页探测到在线（局域网 / IPv6 / Funnel）时自动同步（60 秒节流）；
+- 长按设备卡 →「自动导入远程配置（Funnel / IPv6）」手动触发一次。
+
+部署脚本 + 每分钟 cron（家里的宽带重拨换 IPv6 前缀、或重新开了 Funnel 后都会自动同步）：
 
 ```sh
 cat > /usr/bin/zwrt-v6.sh <<'EOF'
 #!/bin/sh
-T=/www/zwrt-v6.txt.tmp
-ip -6 addr show dev phy1-sta0 scope global 2>/dev/null | awk '/inet6/ && !/fe80/ {sub(/\/.*/,"",$2); print $2}' > "$T"
-if [ -s "$T" ]; then mv "$T" /www/zwrt-v6.txt; else rm -f "$T"; fi
+# 发布本机远程接入信息：/www/zwrt-node.txt（funnel= / ipv6=，供 App 自动导入）与 /www/zwrt-v6.txt（兼容旧版）
+IFACE="phy1-sta0"
+V6=$(ip -6 addr show dev "$IFACE" scope global 2>/dev/null | awk '/inet6/ && !/fe80/ {sub(/\/.*/,"",$2); print $2}')
+FUNNEL=$(tailscale funnel status 2>/dev/null | grep -oE 'https://[A-Za-z0-9._-]+\.ts\.net' | head -n 1)
+T=/www/zwrt-node.txt.tmp
+{
+  echo "funnel=$FUNNEL"
+  for a in $V6; do echo "ipv6=$a"; done
+} > "$T"
+mv "$T" /www/zwrt-node.txt
+T2=/www/zwrt-v6.txt.tmp
+if [ -n "$V6" ]; then echo "$V6" > "$T2"; mv "$T2" /www/zwrt-v6.txt; else rm -f "$T2"; fi
 EOF
 chmod +x /usr/bin/zwrt-v6.sh && /usr/bin/zwrt-v6.sh
 grep -q zwrt-v6.sh /etc/crontabs/root || echo '* * * * * /usr/bin/zwrt-v6.sh' >> /etc/crontabs/root
 /etc/init.d/cron restart
 ```
 
-- 把 `phy1-sta0` 换成你路由器实际拿到公网 IPv6 的 WAN 接口名（`ip -6 route` 默认路由的 `dev`）。
-- App 的 IPv6 直连失败时会经 Funnel 访问 `<FUNNEL_BASE>/zwrt-v6.txt` 拿最新地址重试一次，成功后写回本机档案。
-  所以 **这项自愈依赖 Funnel 已开启**（只开 IPv6、不开 Funnel 也能用，只是前缀变了要手动改 App 里的地址）。
+- 把 `IFACE` 换成你路由器实际拿到公网 IPv6 的 WAN 接口名（`ip -6 route` 默认路由的 `dev`）。
+- 只开局域网 / 只走 Tailscale VPN 也能用（首次登录后会自动导入 Funnel 地址与 IPv6，下次打开 App 就会优先尝试直连/Funnel）。
+- 只要 IP 直连、不想要 Funnel 也可以，脚本里 `funnel=` 为空即可，App 会跳过 Funnel 直接走 IPv6。
+- 该自动导入依赖上述脚本已部署；公网不可用时 App 仍会自动回退到 Funnel 或 Tailscale VPN。
 
 ### 验证
 

@@ -16,8 +16,9 @@
 - **多级远程通道（按顺序自动尝试，失败即回退）**
   1. **Wi-Fi 局域网**：`http://192.168.x.x`（仅连接 Wi-Fi 时探测，500ms 超时）
   2. **公网 IPv6 点对点直连**：运营商直达光猫本身，免中转、延迟最低；地址不通时经 Funnel 读取
-     `/zwrt-v6.txt` 自动刷新（宽带重拨换前缀后自愈）
-  3. **Tailscale Funnel 公网 HTTPS**：免 VPN、免 Tailscale App
+     `/zwrt-node.txt` 自动刷新（宽带重拨换前缀后自愈）
+  3. **Tailscale Funnel 公网 HTTPS**：免 VPN、免 Tailscale App；Funnel 地址不必写死，登录任一通道后
+     自动从路由器发布的 `/zwrt-node.txt` 导入并存进本机档案（也支持长按卡片手动「自动导入远程配置」）
   4. **Tailscale VPN**：通过 Tailscale 官方 `AutomationActivity` Intent 在 App 内一键开/关 VPN，
      250ms 细粒度轮询隧道就绪；隧道僵死自动「断开重连」
 - **快捷入口**：状态总览 / 无线 / 网络 / PON / FTTR / Mesh / 防火墙 / 系统 / 日志 / 终端 / 重启
@@ -32,12 +33,14 @@
   ├─ ① Wi-Fi 局域网可达？ ── 是 → POST login → 进入 LuCI（标题「局域网」）
   │
   ├─ ② 公网 IPv6 可达？（700ms） ── 是 → POST login → 进入 LuCI（标题「IPv6 直连」）
-  │      不通 → 经 Funnel 拉 /zwrt-v6.txt 取最新 IPv6 再试一次，成功则写回档案
+  │      不通 → 经 Funnel 拉 /zwrt-node.txt 取最新 IPv6 / Funnel 地址再试一次，成功则写回档案
   │
   ├─ ③ Tailscale Funnel 可达？（1.5s） ── 是 → POST login → 进入 LuCI（标题「远程」）
   │
   └─ ④ Tailscale VPN（装了 Tailscale 且档案有 100.x 地址）
          └ 自动发 CONNECT_VPN → 轮询隧道 → 可达后 POST login
+
+登录成功（任意通道）→ 后台拉取 /zwrt-node.txt → 自动导入 Funnel 地址与最新 IPv6 并保存到本机档案
 ```
 
 ## 构建
@@ -63,7 +66,11 @@ gradle --no-daemon assembleDebug
 
 ### 个性化默认值（可选）
 
-首次安装的预置档案默认是空密码的模板。若要开箱直达自己的设备，改 `MainActivity` 顶部三个常量：
+首次安装的预置档案默认是空密码的模板，远程地址也都留空——**推荐不写死**：
+只要路由器部署了 `docs/ROUTER_SETUP.md` 里的发布脚本，App 首次通过局域网或 Tailscale 登录后会自动把
+`/zwrt-node.txt` 里的 Funnel 地址与公网 IPv6 导入档案，之后打开 App 就能自动走 IPv6 / Funnel。
+
+也可以手动改 `MainActivity` 顶部三个常量作为兜底预置值：
 
 ```java
 private static final String DEFAULT_REMOTE = "";   // 你的 Tailscale 100.x 地址

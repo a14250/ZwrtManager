@@ -94,12 +94,15 @@ public class MainActivity extends Activity {
     private static final String TS_APK_URL = "https://pkgs.tailscale.com/stable/";
     /** 预置的这台 G7615AV5 的 Tailscale 远程地址 */
     private static final String DEFAULT_REMOTE = ""; // 改成你自己的 Tailscale IP（Tailscale 100.x 地址）
-    /** Tailscale Funnel 公网 HTTPS 入口（在路由器上 tailscale funnel 80 开启后生效）：免 VPN、免 Tailscale App 直连管理页 */
-    private static final String FUNNEL_BASE = ""; // 可选：改成你自己的 Tailscale Funnel 地址，如 https://xxx.tailxxxx.ts.net
+    /** Tailscale Funnel 公网 HTTPS 入口（在路由器上 tailscale funnel 80 开启后生效）：免 VPN、免 Tailscale App 直连管理页。
+     *  这里只作为首次预置/兜底；实际以档案里保存的 funnelBase 为准，可由路由器 /zwrt-node.txt 自动导入或手动编辑。 */
+    private static final String DEFAULT_FUNNEL = ""; // 可选：改成你自己的 Funnel 地址（推荐留空，登录后自动从路由器导入）
     /** 这台 G7615AV5 的公网 IPv6（运营商直接路由到光猫本身，免中转、延迟最低） */
-    private static final String DEFAULT_IPV6 = ""; // 可选：改成你自己光猫的公网 IPv6 地址
-    /** 路由器每分钟把最新公网 IPv6 写到 /www/zwrt-v6.txt，经 Funnel 可读到，宽带重拨换地址后 App 能自动刷新 */
-    private static final String V6_KEYS_URL = FUNNEL_BASE + "/zwrt-v6.txt";
+    private static final String DEFAULT_IPV6 = ""; // 可选：改成你自己光猫的公网 IPv6（推荐留空，登录后自动导入）
+    /** 路由器每分钟发布到 /www/zwrt-node.txt 的接入信息：funnel=… / ipv6=…（App 登录任一通道后自动导入） */
+    private static final String NODE_INFO_FILE = "/zwrt-node.txt";
+    /** 兼容旧版路由脚本的纯 IPv6 列表文件 */
+    private static final String V6_FILE = "/zwrt-v6.txt";
     private volatile boolean funnelAlive = false;
     private volatile boolean v6Alive = false;
 
@@ -178,6 +181,7 @@ public class MainActivity extends Activity {
             r.host = "192.168.2.1";
             r.remoteHost = DEFAULT_REMOTE;
             r.ipv6 = DEFAULT_IPV6;
+            r.funnelBase = DEFAULT_FUNNEL;
             r.user = "root";
             r.pass = "";
             store.upsert(r);
@@ -185,10 +189,10 @@ public class MainActivity extends Activity {
         getSharedPreferences("zwrt_routers", MODE_PRIVATE).edit().putBoolean("seeded", true).apply();
     }
 
-    /** v1.0 → v1.3：老档案补上 Tailscale 远程地址 / 公网 IPv6 直连地址。 */
+    /** v1.0 → v1.3.4：老档案补上 Tailscale 远程地址 / 公网 IPv6 直连地址 / Funnel 入口。 */
     private void migrateSeed() {
         SharedPreferences sp = getSharedPreferences("zwrt_routers", MODE_PRIVATE);
-        if (sp.getInt("seedVer", 1) >= 4) return;
+        if (sp.getInt("seedVer", 1) >= 5) return;
         for (RouterStore.Router r : store.loadAll()) {
             boolean known = "192.168.2.1".equals(r.host) || "http://192.168.2.1".equals(r.host);
             boolean dirty = false;
@@ -200,9 +204,13 @@ public class MainActivity extends Activity {
                 r.ipv6 = DEFAULT_IPV6;
                 dirty = true;
             }
+            if (!DEFAULT_FUNNEL.isEmpty() && (r.funnelBase == null || r.funnelBase.isEmpty()) && known) {
+                r.funnelBase = DEFAULT_FUNNEL;
+                dirty = true;
+            }
             if (dirty) store.upsert(r);
         }
-        sp.edit().putInt("seedVer", 4).apply();
+        sp.edit().putInt("seedVer", 5).apply();
     }
 
     @Override
@@ -220,16 +228,22 @@ public class MainActivity extends Activity {
      */
     private void autoConnectOnOpen() {
         new Thread(() -> {
-            String v6 = v6BaseOf(firstRouter());
+            RouterStore.Router r0 = firstRouter();
+            String v6 = v6BaseOf(r0);
             if (!v6.isEmpty() && LuciClient.reachable(v6, 800)) {
                 v6Alive = true;
                 funnelAlive = false;
+                autoSyncNodeInfo(r0, v6);
                 return;
             }
             v6Alive = false;
-            boolean f = LuciClient.reachable(FUNNEL_BASE, 1500);
+            String fb = funnelBaseOf(r0);
+            boolean f = !fb.isEmpty() && LuciClient.reachable(fb, 1500);
             funnelAlive = f;
-            if (f) return;
+            if (f) {
+                autoSyncNodeInfo(r0, fb);
+                return;
+            }
             if (!isVpnActive() && !vpnBusy && hasTailscale() && !hasWifi()) {
                 ui.postDelayed(() -> {
                     if (!vpnBusy && !isVpnActive()) {
@@ -251,6 +265,115 @@ public class MainActivity extends Activity {
         String raw = r != null && r.ipv6 != null ? r.ipv6.trim() : "";
         if (raw.isEmpty() && r != null) raw = DEFAULT_IPV6;
         return LuciClient.ipv6Base(raw);
+    }
+
+    /** 档案里的 Funnel 入口 base（没有则用预置 DEFAULT_FUNNEL）。 */
+    private String funnelBaseOf(RouterStore.Router r) {
+        String raw = r != null && r.funnelBase != null ? r.funnelBase.trim() : "";
+        if (raw.isEmpty()) raw = DEFAULT_FUNNEL;
+        if (raw.isEmpty()) return "";
+        String b = LuciClient.normalizeBase(raw);
+        return (b.startsWith("http://") || b.startsWith("https://")) ? b : "";
+    }
+
+    /** 登录后把配置写回本机档案时避免把运行时文件拉取阻塞在关键路径上。 */
+    private final Map<Long, Long> lastSyncAt = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void autoSyncNodeInfo(final RouterStore.Router r, final String base) {
+        if (r == null || base == null || base.isEmpty()) return;
+        long now = SystemClock.elapsedRealtime();
+        Long last = lastSyncAt.get(r.id);
+        if (last != null && now - last < 60000L) return;
+        lastSyncAt.put(r.id, now);
+        new Thread(() -> importNodeInfo(r, base)).start();
+    }
+
+    /**
+     * 读取路由器发布的接入信息（/www/zwrt-node.txt，形如 funnel=… / ipv6=…；兼容旧版纯 IPv6 列表的 /zwrt-v6.txt）。
+     * 返回 [0]=funnel URL（可能为 null），[1]=换行分隔的 IPv6 列表（可能为空串）；都拿不到返回 null。
+     */
+    private String[] fetchNodeInfo(String base) {
+        if (base == null || base.isEmpty()) return null;
+        String funnel = null;
+        StringBuilder v6 = new StringBuilder();
+        String body = LuciClient.fetchText(base + NODE_INFO_FILE, 2200);
+        if (body != null) {
+            for (String line : body.split("\\r?\\n")) {
+                String s = line.trim();
+                if (s.isEmpty()) continue;
+                if (s.startsWith("funnel=")) {
+                    String v = s.substring(7).trim();
+                    if (v.startsWith("http://") || v.startsWith("https://")) funnel = LuciClient.normalizeBase(v);
+                } else if (s.startsWith("ipv6=")) {
+                    String v = s.substring(5).trim();
+                    if (!v.isEmpty()) v6.append(v).append('\n');
+                } else if (s.indexOf(':') > 0 && s.indexOf('=') < 0) {
+                    v6.append(s).append('\n'); // 兼容纯 IPv6 列表
+                }
+            }
+        }
+        if (body == null || (funnel == null && v6.length() == 0)) {
+            String legacy = LuciClient.fetchText(base + V6_FILE, 1800);
+            if (legacy != null) {
+                for (String line : legacy.split("\\r?\\n")) {
+                    String s = line.trim();
+                    if (!s.isEmpty() && !LuciClient.ipv6Base(s).isEmpty()) v6.append(s).append('\n');
+                }
+            }
+        }
+        if (funnel == null && v6.length() == 0) return null;
+        return new String[]{funnel, v6.toString()};
+    }
+
+    /** 从 base 拉取并导入 Funnel / IPv6 到档案；返回人类可读的结果，没读到返回 null。 */
+    private String importNodeInfo(RouterStore.Router r, String base) {
+        if (r == null || base == null || base.isEmpty()) return null;
+        String[] info = fetchNodeInfo(base);
+        if (info == null) return null;
+        StringBuilder sb = new StringBuilder();
+        if (info[0] != null && !info[0].equals(funnelBaseOf(r))) {
+            store.setFunnelBase(r.id, info[0]);
+            r.funnelBase = info[0];
+            sb.append("Funnel ✓ ");
+        }
+        if (info[1] != null && !info[1].isEmpty()) {
+            String first = info[1].split("\\r?\\n")[0].trim();
+            if (!first.isEmpty() && !first.equals(r.ipv6)) {
+                store.setIpv6(r.id, first);
+                r.ipv6 = first;
+                sb.append("IPv6 ✓ ");
+            }
+        }
+        if (sb.length() == 0) return "远程配置已是最新（" + base + "）";
+        return "已导入远程配置：" + sb.toString().trim();
+    }
+
+    /** 长按卡片「自动导入远程配置」：依次尝试局域网 / Tailscale / IPv6 / Funnel 任一可达通道读取并保存。 */
+    private void manualImportNodeInfo(final RouterStore.Router r) {
+        toast("正在从路由器导入远程配置…");
+        new Thread(() -> {
+            List<String> bases = new ArrayList<>();
+            String local = LuciClient.normalizeBase(r.host);
+            if (!local.isEmpty()) bases.add(local);
+            String remote = LuciClient.normalizeBase(r.remoteHost == null ? "" : r.remoteHost);
+            if (!remote.isEmpty() && !bases.contains(remote)) bases.add(remote);
+            String v6 = v6BaseOf(r);
+            if (!v6.isEmpty() && !bases.contains(v6)) bases.add(v6);
+            String fb = funnelBaseOf(r);
+            if (!fb.isEmpty() && !bases.contains(fb)) bases.add(fb);
+            for (String b : bases) {
+                if (!LuciClient.reachable(b, 900)) continue;
+                String msg = importNodeInfo(r, b);
+                if (msg != null) {
+                    ui.post(() -> {
+                        toast(msg);
+                        refreshCards();
+                    });
+                    return;
+                }
+            }
+            ui.post(() -> toast("没读到远程配置：请确认路由器已部署 /www/zwrt-node.txt（见 docs/ROUTER_SETUP.md）"));
+        }).start();
     }
 
     private boolean hasWifi() {
@@ -477,7 +600,9 @@ public class MainActivity extends Activity {
                     String remoteBase = LuciClient.normalizeBase(r.remoteHost == null ? "" : r.remoteHost);
                     if (remoteBase.isEmpty()) continue;
                     if (LuciClient.reachable(v6BaseOf(r), 800)) continue;
-                    if (!LuciClient.reachable(remoteBase, 1200) && !LuciClient.reachable(FUNNEL_BASE, 1200)) { anyDead = true; break; }
+                    String fb = funnelBaseOf(r);
+                    if (!fb.isEmpty() && LuciClient.reachable(fb, 1200)) continue;
+                    if (!LuciClient.reachable(remoteBase, 1200)) { anyDead = true; break; }
                 }
                 if (anyDead) {
                     ui.post(() -> {
@@ -494,18 +619,23 @@ public class MainActivity extends Activity {
                 final String localBase = LuciClient.normalizeBase(r.host);
                 final String remoteBase = LuciClient.normalizeBase(r.remoteHost == null ? "" : r.remoteHost);
                 final String v6Base = v6BaseOf(r);
+                final String funnelBase = funnelBaseOf(r);
                 final boolean localOk = !localBase.isEmpty() && LuciClient.reachable(localBase, 700);
                 // 公网 IPv6 直连（运营商直达光猫，最快）
                 boolean v6Ok = !localOk && !v6Base.isEmpty() && LuciClient.reachable(v6Base, 800);
                 boolean remoteOk = !localOk && !v6Ok && !remoteBase.isEmpty() && !remoteBase.equals(localBase)
                         && LuciClient.reachable(remoteBase, 1200);
                 boolean funnelOk = false;
-                if (!localOk && !v6Ok && !remoteOk) {
-                    funnelOk = LuciClient.reachable(FUNNEL_BASE, 1200);
+                if (!localOk && !v6Ok && !remoteOk && !funnelBase.isEmpty()) {
+                    funnelOk = LuciClient.reachable(funnelBase, 1200);
                     if (funnelOk) remoteOk = true;
                 }
                 funnelAlive = funnelOk;
                 v6Alive = v6Ok || v6Alive && localOk;
+                // 不占用卡片探测时间：后台静默同步一次远程配置（Funnel / IPv6 变动时自动导入）
+                if (localOk && localBase != null) autoSyncNodeInfo(r, localBase);
+                else if (v6Ok) autoSyncNodeInfo(r, v6Base);
+                else if (funnelOk) autoSyncNodeInfo(r, funnelBase);
                 boolean vpnOn = false;
                 if (!localOk && !v6Ok && !remoteOk && !remoteBase.isEmpty()) {
                     // 可能刚重连完隧道还没就绪，VPN 在的话多等几轮
@@ -727,12 +857,14 @@ public class MainActivity extends Activity {
     }
 
     private void showCardActions(final RouterStore.Router r) {
-        String[] items = {"编辑档案", "删除档案"};
+        String[] items = {"编辑档案", "自动导入远程配置（Funnel / IPv6）", "删除档案"};
         new AlertDialog.Builder(this)
                 .setTitle(r.name == null || r.name.isEmpty() ? r.host : r.name)
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
                         showEditDialog(r);
+                    } else if (which == 1) {
+                        manualImportNodeInfo(r);
                     } else {
                         new AlertDialog.Builder(this)
                                 .setTitle("删除「" + (r.name.isEmpty() ? r.host : r.name) + "」？")
@@ -759,6 +891,7 @@ public class MainActivity extends Activity {
         final EditText etHost = edit("管理地址，如 192.168.2.1", isNew ? "192.168.2.1" : existing.host, false);
         final EditText etRemote = edit("远程地址（Tailscale IP，可留空）", isNew ? DEFAULT_REMOTE : existing.remoteHost, false);
         final EditText etV6 = edit("公网 IPv6 直连地址（可留空）", isNew ? DEFAULT_IPV6 : existing.ipv6, false);
+        final EditText etFunnel = edit("Funnel 地址，如 https://xxx.ts.net（可留空）", isNew ? DEFAULT_FUNNEL : existing.funnelBase, false);
         final EditText etUser = edit("用户名", isNew ? "root" : existing.user, false);
         final EditText etPass = edit("密码", isNew ? "" : existing.pass, true);
 
@@ -770,6 +903,8 @@ public class MainActivity extends Activity {
         box.addView(etRemote);
         box.addView(hintLabel("公网 IPv6 直连（外网最快路径，免 VPN，可留空；会自动刷新）"));
         box.addView(etV6);
+        box.addView(hintLabel("Tailscale Funnel 地址（可留空；登录任一通道后自动从路由器导入）"));
+        box.addView(etFunnel);
         box.addView(hintLabel("用户名"));
         box.addView(etUser);
         box.addView(hintLabel("密码（登录成功会自动保存）"));
@@ -790,6 +925,7 @@ public class MainActivity extends Activity {
                     r.host = host;
                     r.remoteHost = etRemote.getText().toString().trim();
                     r.ipv6 = etV6.getText().toString().trim();
+                    r.funnelBase = etFunnel.getText().toString().trim();
                     r.user = etUser.getText().toString().trim();
                     r.pass = etPass.getText().toString();
                     store.upsert(r);
@@ -983,6 +1119,7 @@ public class MainActivity extends Activity {
         final String localBase = LuciClient.normalizeBase(r.host);
         final String remoteBase = LuciClient.normalizeBase(r.remoteHost == null ? "" : r.remoteHost);
         final String storedV6 = v6BaseOf(r);
+        final String funnelBase = funnelBaseOf(r);
         currentBase = localBase;
 
         homeScreen.setVisibility(View.GONE);
@@ -1025,35 +1162,43 @@ public class MainActivity extends Activity {
                 }
             }
             if (lr == null) {
-                String fresh = LuciClient.fetchText(V6_KEYS_URL, 1800);
-                if (fresh != null) {
-                    for (String line : fresh.split("\\r?\\n")) {
-                        String addr = line.trim();
-                        String b = LuciClient.ipv6Base(addr);
-                        if (b.isEmpty() || v6Tried.contains(b)) continue;
-                        v6Tried.add(b);
-                        if (!LuciClient.reachable(b, 700)) continue;
-                        setLoading("正在 IPv6 直连…");
-                        lr = LuciClient.login(b, r.user, r.pass);
-                        if (lr != null && lr.ok) {
-                            usedBase = b;
-                            usedRemote = true;
-                            usedV6 = true;
-                            store.setIpv6(r.id, addr.replace("[", "").replace("]", ""));
-                            break;
+                // 地址可能因宽带重拨变了：经 Funnel 读取路由器每分钟发布的最新接入信息（/zwrt-node.txt，兼容旧版 /zwrt-v6.txt）
+                String[] info = fetchNodeInfo(funnelBase);
+                if (info != null) {
+                    if (info[0] != null && !info[0].equals(funnelBaseOf(r))) {
+                        store.setFunnelBase(r.id, info[0]);
+                        r.funnelBase = info[0];
+                    }
+                    if (info[1] != null) {
+                        for (String addr : info[1].split("\\r?\\n")) {
+                            String line = addr.trim();
+                            if (line.isEmpty()) continue;
+                            String b = LuciClient.ipv6Base(line);
+                            if (b.isEmpty() || v6Tried.contains(b)) continue;
+                            v6Tried.add(b);
+                            if (!LuciClient.reachable(b, 700)) continue;
+                            setLoading("正在 IPv6 直连…");
+                            lr = LuciClient.login(b, r.user, r.pass);
+                            if (lr != null && lr.ok) {
+                                usedBase = b;
+                                usedRemote = true;
+                                usedV6 = true;
+                                store.setIpv6(r.id, line.replace("[", "").replace("]", ""));
+                                break;
+                            }
+                            lr = null;
                         }
-                        lr = null;
                     }
                 }
             }
 
             // ①.5 Funnel 公网 HTTPS 直连（路由器开了 tailscale funnel 就免 VPN、免 Tailscale App，自动生效）
-            if (lr == null) {
-                if (LuciClient.reachable(FUNNEL_BASE, 1500)) {
+            if (lr == null && !funnelBase.isEmpty()) {
+                if (LuciClient.reachable(funnelBase, 1500)) {
                     funnelAlive = true;
                     setLoading("正在 Funnel 直连…");
-                    lr = LuciClient.login(FUNNEL_BASE, r.user, r.pass);
-                    usedBase = FUNNEL_BASE;
+                    lr = LuciClient.login(funnelBase, r.user, r.pass);
+                    usedBase = funnelBase;
                     usedRemote = true;
                 } else {
                     funnelAlive = false;
@@ -1107,6 +1252,11 @@ public class MainActivity extends Activity {
                 }
             }
             final long costMs = SystemClock.elapsedRealtime() - t0;
+            // 任意通道登录成功后，后台静默从该通道拉取路由器发布的远程配置并自动导入（Funnel 地址 / 最新 IPv6）
+            if (lr != null && lr.ok && usedBase != null) {
+                final String syncBase = usedBase;
+                new Thread(() -> importNodeInfo(r, syncBase)).start();
+            }
 
             final String fBase = usedBase;
             final boolean fRemote = usedRemote;
