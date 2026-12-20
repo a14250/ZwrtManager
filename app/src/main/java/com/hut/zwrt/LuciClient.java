@@ -73,8 +73,8 @@ public class LuciClient {
     }
 
     /**
-     * 把纯 IPv6 地址（"2001:db8::1" / "[240e:...]:80" / 完整 URL）规范成可用的 base URL：
-     * IPv6 字面量在 URL 里必须带方括号，即 http://[240e:...]/。
+     * 把纯 IPv6 地址（"2001:db8::1" / "[2001:db8::1]:80" / 完整 URL）规范成可用的 base URL：
+     * IPv6 字面量在 URL 里必须带方括号，即 http://[2001:db8::1]/。
      */
     public static String ipv6Base(String raw) {
         if (raw == null) return "";
@@ -171,7 +171,7 @@ public class LuciClient {
             URL u = new URL(base);
             int port = u.getPort() > 0 ? u.getPort() : ("https".equals(u.getProtocol()) ? 443 : 80);
             String host = u.getHost();
-            // URL.getHost() 对 IPv6 字面量会带方括号（"[240e:...]"），InetSocketAddress 不认方括号
+            // URL.getHost() 对 IPv6 字面量会带方括号（"[2001:db8::1]"），InetSocketAddress 不认方括号
             if (host != null && host.startsWith("[") && host.endsWith("]")) {
                 host = host.substring(1, host.length() - 1);
             }

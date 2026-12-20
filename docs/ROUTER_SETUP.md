@@ -192,7 +192,7 @@ tailscale funnel reset      # 清空所有 Funnel / Serve 配置（关闭公网�
 
 ## 四、公网 IPv6 点对点直连（② 最快路径，可选）
 
-前提：光猫（或上游路由）给路由器 WAN 口分配了公网 IPv6（`ip -6 addr` 能看到 `240e:` / `2408:` 等全局地址，
+前提：光猫（或上游路由）给路由器 WAN 口分配了公网 IPv6（`ip -6 addr` 能看到运营商分配的全局单播地址（非 `fe80::` 链路本地、非 `fc`/`fd` ULA），
 默认路由 dev 为 WAN 口，如 `phy1-sta0`），且 `uhttpd` 监听 `[::]:80`（`uci show uhttpd | grep listen_http`，
 OpenWrt 默认 `0.0.0.0:80 '[::]:80'`）。
 
