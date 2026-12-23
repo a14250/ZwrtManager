@@ -8,9 +8,121 @@
 
 ## 下载安装
 
-- **直接下载 APK**：[最新 Release](https://github.com/a14250/ZwrtManager/releases/latest) → `ZwrtManager-v1.3.4.apk`（约 2.5 MB，Android 7.0+，debug 签名，内置 LuCI 静态前端缓存）
-- 仓库不提交二进制（`.gitignore` 排除 `*.apk`），每个版本的安装包都以 **Release 附件**形式发布。
-- 安装后打开 App → 点「+ 添加设备」（或直接用预置模板）填写管理地址与账号密码；首次通过局域网或 Tailscale 登录后会自动从路由器导入 Funnel 地址与公网 IPv6。
+- **ZWRT 管理 App**：`ZwrtManager-v1.3.4.apk`（约 2.5 MB，Android 7.0+，debug 签名，内置 LuCI 静态前端缓存）
+  → [Release v1.3.4](https://github.com/a14250/ZwrtManager/releases/download/v1.3.4/ZwrtManager-v1.3.4.apk)
+- **Tailscale Android 客户端**（可选，只有走第 ④ 级 Tailscale VPN 或需要登录授权 Funnel 时才需要）：
+  `Tailscale-Android-1.106.7.apk`（约 103 MB，上游官方构建的原样转发，BSD-3-Clause，见 [CREDITS.md](CREDITS.md)）
+  → [Release v1.3.4 附件](https://github.com/a14250/ZwrtManager/releases/download/v1.3.4/Tailscale-Android-1.106.7.apk)
+  （也可从官方 [tailscale-android Releases](https://github.com/tailscale/tailscale-android/releases) 获取最新版）
+- 仓库不提交二进制（`.gitignore` 排除 `*.apk`），安装包以 **Release 附件**形式发布，统一入口：[最新 Release](https://github.com/a14250/ZwrtManager/releases/latest)。
+
+## 完整操作流程（从零到可用）
+
+> 只在家里 Wi-Fi 用：装好 App → 添加设备填 `192.168.x.x` 和账号密码即可，下面第 1~4 步全部不需要。
+> 需要 **出门在外也能连回光猫** 时按顺序做；详细命令、参数和排错表在 [docs/ROUTER_SETUP.md](docs/ROUTER_SETUP.md)。
+
+### 0. 准备
+
+- 手机安装 `ZwrtManager-v1.3.4.apk`（本仓库 Release）。
+- 需要 Tailscale VPN 路径时，再安装 `Tailscale-Android-1.106.7.apk`（或官方最新版）并登录 Tailscale 账号。
+- 路由器 SSH 登录（或 App 局域网登录后进「系统 → 终端」）：
+  ```sh
+  ssh root@192.168.2.1          # 改成你的光猫 LAN 地址
+  cat /etc/openwrt_release      # 确认是 25.12（apk）还是旧版（opkg）
+  df -h / /overlay              # overlay 建议剩余 > 40MB
+  ```
+
+### 1. 给光猫装插件（以 Tailscale 为例）
+
+```sh
+apk update
+apk add tailscale               # 旧版固件：opkg update && opkg install tailscale
+/etc/init.d/tailscale enable
+/etc/init.d/tailscale start
+```
+
+- 软件源在 `/etc/apk/repositories.d/distfeeds.list`；源慢或报错可 `cp /etc/apk/repositories.d/distfeeds.list.bak /etc/apk/repositories.d/distfeeds.list && apk update`。
+- 离线安装：下载架构匹配（G7615AV5 为 `aarch64_cortex-a53`）的包上传到 `/tmp/`，`apk add --allow-untrusted /tmp/xxx.apk`。
+- 装完 LuCI 插件看不到菜单：`rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/ && /etc/init.d/uhttpd restart`。
+- 完整说明（常用插件表、opkg 对照、卸载）见 [docs/ROUTER_SETUP.md 第一节](docs/ROUTER_SETUP.md)。
+
+### 2. 登录 Tailscale（第 ④ 级 VPN 路径）
+
+```sh
+tailscale up
+# 浏览器打开输出里的 https://login.tailscale.com/a/... 授权
+tailscale status                # Connected 后记下 100.x.y.z（给 App 的「Tailscale 地址」用）
+```
+
+给光猫放行 UDP 41641 有助于打洞直连：
+
+```sh
+uci add firewall rule
+uci set firewall.@rule[-1].name='Allow-Tailscale-41641'
+uci set firewall.@rule[-1].src='wan'; uci set firewall.@rule[-1].proto='udp'
+uci set firewall.@rule[-1].dest_port='41641'; uci set firewall.@rule[-1].target='ACCEPT'
+uci commit firewall && /etc/init.d/firewall reload
+```
+
+### 3. 开启 Tailscale Funnel（第 ③ 级免 VPN 路径）
+
+前置：已安装官方 Tailscale App 并登录**同一账号**。
+
+1. 浏览器打开 <https://login.tailscale.com/admin/dns>，确认 **MagicDNS** 与 **HTTPS Certificates** 已开启。
+2. 路由器上执行：
+   ```sh
+   tailscale funnel --yes --bg 80        # 把本机 LuCI 的 80 端口反代到公网 HTTPS
+   tailscale funnel status               # 应看到 Funnel on 且 |-- / proxy http://127.0.0.1:80
+   ```
+   第一次会要求授权，按提示打开 `https://login.tailscale.com/f/funnel?node=...` 确认后再执行一次。
+3. 手机切 4G/5G 验证：`curl -m 10 https://<主机名>.<tailnet>.ts.net/cgi-bin/luci/` 返回 `403` 即生效。
+4. 关闭：`tailscale funnel reset`。常见报错见 [docs/ROUTER_SETUP.md 第三节](docs/ROUTER_SETUP.md)。
+
+### 4. 公网 IPv6 直连 + 自动发布接入信息（第 ② 级最快路径，可选）
+
+前提：路由器 WAN 口拿到了运营商公网 IPv6，`uhttpd` 监听 `[::]:80`（`uci show uhttpd | grep listen_http`）。
+
+```sh
+# 放行 WAN 侧 IPv6 TCP 80 入站
+uci set firewall.allow_luci_v6=rule
+uci set firewall.allow_luci_v6.name='Allow-LuCI-IPv6'
+uci set firewall.allow_luci_v6.src='wan'; uci set firewall.allow_luci_v6.family='ipv6'
+uci set firewall.allow_luci_v6.proto='tcp'; uci set firewall.allow_luci_v6.dest_port='80'
+uci set firewall.allow_luci_v6.target='ACCEPT'
+uci commit firewall && /etc/init.d/firewall reload
+```
+
+部署自动发布脚本（每分钟把 Funnel 域名与当前 IPv6 写进 `/www/zwrt-node.txt`，宽带重拨换前缀后自动自愈）：
+
+```sh
+# 完整脚本见 docs/ROUTER_SETUP.md 第四节，核心逻辑：
+#   IFACE="phy1-sta0"   # 改成 ip -6 route 默认路由的实际 dev
+#   ip -6 addr show dev $IFACE scope global  →  写 ipv6=...
+#   tailscale funnel status | grep -oE 'https://...ts.net'  →  写 funnel=...
+# 保存为 /usr/bin/zwrt-v6.sh 后：
+chmod +x /usr/bin/zwrt-v6.sh && /usr/bin/zwrt-v6.sh
+grep -q zwrt-v6.sh /etc/crontabs/root || echo '* * * * * /usr/bin/zwrt-v6.sh' >> /etc/crontabs/root
+/etc/init.d/cron restart
+# 检查：curl -s http://192.168.2.1/zwrt-node.txt
+```
+
+### 5. App 添加设备并自动导入
+
+1. 手机连家里 Wi-Fi，打开 **ZWRT 管理** → 点「+ 添加设备」，填写：名称、局域网地址（如 `http://192.168.2.1`）、管理账号、密码；Tailscale 地址（`100.x.y.z`）与 Funnel 地址可先留空。
+2. 点设备卡，走局域网登录成功；App 会在后台自动拉取路由器的 `/zwrt-node.txt`，把 **Funnel 地址与最新公网 IPv6** 存进档案（标题下方/状态区提示已导入）。
+3. 也可以手动触发：**长按设备卡 →「自动导入远程配置（Funnel / IPv6）」**，App 会依次尝试本地地址、Tailscale 地址、IPv6、Funnel 任一可达入口读取。
+4. 以后要改信息：长按设备卡 →「编辑档案」，可看到并修改 Funnel 地址、IPv6 等字段（均只存本机）。
+
+### 6. 日常使用
+
+打开 App 会自动探测设备状态，点卡片后按 **Wi-Fi 局域网 → 公网 IPv6 直连 → Tailscale Funnel → Tailscale VPN** 顺序自动选择最快可用通道，
+登录成功提示会显示实际通道（如「IPv6 直连已连接 · 0.2s」），页面静态资源全部走 APK 内置本地缓存。
+若宽带重拨换了 IPv6 前缀：App 会经 Funnel / 局域网重新拉取 `/zwrt-node.txt` 自动刷新地址，无需手动改档案。
+
+### 7. 安全提醒
+
+- 给光猫 / LuCI 管理账号设强密码，不要使用默认密码；不要把真实密码、Tailscale 地址、IPv6、域名写进 Git。
+- 公网 IPv6 直连是 HTTP 明文；不需要远程时执行 `uci delete firewall.allow_luci_v6 && uci commit firewall && /etc/init.d/firewall reload` 与 `tailscale funnel reset` 即可关闭入口。
 
 ## 特性
 
@@ -80,8 +192,8 @@ gradle --no-daemon assembleDebug
 
 ```java
 private static final String DEFAULT_REMOTE = "";   // 你的 Tailscale 100.x 地址
-private static final String FUNNEL_BASE  = "";     // 你的 Funnel 地址 https://xxx.tailxxxx.ts.net
-private static final String DEFAULT_IPV6  = "";    // 你光猫的公网 IPv6（会经 /zwrt-v6.txt 自动刷新）
+private static final String DEFAULT_FUNNEL = "";   // 你的 Funnel 地址 https://xxx.tailxxxx.ts.net
+private static final String DEFAULT_IPV6   = "";   // 你光猫的公网 IPv6（会经 /zwrt-node.txt 自动刷新）
 ```
 
 设备端（装插件、Tailscale Funnel、防火墙放行 IPv6 80、发布 `/www/zwrt-v6.txt`）的完整步骤见

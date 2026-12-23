@@ -168,8 +168,9 @@ curl -sS -m 10 -o /dev/null -w "%{http_code} %{time_total}s\n" https://<主机�
 # 返回 403（未登录的 LuCI 响应）即生效
 ```
 
-然后把完整域名填进本项目 `MainActivity.FUNNEL_BASE` 常量（或编译时按 README「个性化默认值」修改）。
-App 打开时实测该域名可达会显示「远程在线（Funnel 直连 · 免 VPN）」，连接时标题显示「远程」。
+然后**不需要改代码**：App 在首次通过任意通道（局域网 / Tailscale）登录后会自动从 `/zwrt-node.txt` 读取并保存这个 Funnel 域名
+（也可长按设备卡 →「自动导入远程配置（Funnel / IPv6）」，或在「编辑档案」里手动填「Funnel 地址」字段）。
+之后 App 打开时探测到该域名可达会显示「远程在线（Funnel 直连 · 免 VPN）」，连接时标题显示「远程」。
 
 ### 管理 / 关闭
 
