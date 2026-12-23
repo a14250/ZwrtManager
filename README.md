@@ -6,6 +6,12 @@
 
 > 非官方项目，与 OpenWrt / ImmortalWrt / 中兴 / Tailscale 均无隶属关系；上游与致谢见 [CREDITS.md](CREDITS.md)。
 
+## 下载安装
+
+- **直接下载 APK**：[最新 Release](https://github.com/a14250/ZwrtManager/releases/latest) → `ZwrtManager-v1.3.4.apk`（约 2.5 MB，Android 7.0+，debug 签名，内置 LuCI 静态前端缓存）
+- 仓库不提交二进制（`.gitignore` 排除 `*.apk`），每个版本的安装包都以 **Release 附件**形式发布。
+- 安装后打开 App → 点「+ 添加设备」（或直接用预置模板）填写管理地址与账号密码；首次通过局域网或 Tailscale 登录后会自动从路由器导入 Funnel 地址与公网 IPv6。
+
 ## 特性
 
 - **多设备档案**：名称 / 局域网地址 / Tailscale 地址 / 公网 IPv6 / 账号密码，全部只存本机（SharedPreferences）。
